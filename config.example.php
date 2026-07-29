@@ -33,6 +33,15 @@ return [
     // Map UI model choices -> API model ids (adjust to models you have access to):
     'openai_models'      => ['mini' => 'gpt-4o-mini', 'codex' => 'gpt-4o', 'strong' => 'gpt-4o'],
 
+    // ---- Optional: "Codie" — the autonomous folder agent (reads/writes files in a folder) ----
+    // Allowlist of usernames who may use the folder agent (empty = nobody; it is opt-in per user).
+    'ai_agent_users'     => [],
+    'ai_agent_daily_cap' => 5000000,   // per-user daily token cap for the agent (separate, larger)
+    // Optional time-limited grant (e.g. a class): unlocks the agent for these users until a date.
+    // 'ai_grant' => ['label' => 'class', 'until' => '2026-12-31', 'users' => ['alice', 'bob']],
+    // Optional: integrate an external AI subscription check (advanced; needs a bridge). Off by default.
+    // 'labpay_ai_check' => false,
+
     // ---- Whitelist (deny-by-default): verified email => system username ----
     // The user may only browse/edit /home/<username>/public_html.
     'allowed_emails' => [

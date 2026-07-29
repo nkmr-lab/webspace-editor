@@ -65,6 +65,7 @@
   .m.user { background:#0a3a66; align-self:flex-end; max-width:85%; }
   .m.ai { background:#2d2d2d; align-self:flex-start; max-width:92%; }
   .m.sys { background:transparent; color:#888; font-size:11.5px; padding:2px 4px; }
+  .m.step { background:transparent; color:#8ab; font-size:12px; padding:1px 6px; border-left:2px solid #3a5; align-self:flex-start; max-width:92%; opacity:.92; }
   .card { border:1px solid var(--border); border-radius:8px; background:#1e1e1e; padding:9px 10px; font-size:12.5px; display:flex; flex-direction:column; gap:7px; }
   .card .t { font-weight:600; color:var(--accent); }
   .card .path { font-family:ui-monospace,monospace; font-size:12px; color:#7cc; }
@@ -106,6 +107,22 @@
   #preview .pv-body img, #preview .pv-body video { max-width:100%; max-height:100%; object-fit:contain; }
   #preview .pv-body audio { width:80%; }
   #preview .pv-body iframe { width:100%; height:100%; border:none; background:#fff; }
+  /* ---- SQLite ビューア ---- */
+  .dbwrap { display:flex; width:100%; height:100%; }
+  .dbtabs { width:190px; min-width:160px; border-right:1px solid var(--border); overflow:auto; padding:8px; display:flex; flex-direction:column; gap:4px; }
+  .dbtab { text-align:left; background:#2a2a2a; border:1px solid var(--border); color:var(--fg); border-radius:6px; padding:6px 8px; cursor:pointer; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dbtab:hover { background:#333; } .dbtab.on { background:#1d3a5f; border-color:#3a6ea5; }
+  .dbtab .dbc { color:#8aa; font-size:11px; margin-left:5px; }
+  .dbdata { flex:1; overflow:auto; padding:12px; font-size:12px; }
+  .dbtitle { font-weight:bold; margin-bottom:6px; }
+  .dbpager { margin-bottom:8px; color:#aaa; font-size:12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .dbpager button { background:#333; border:1px solid var(--border); color:var(--fg); border-radius:6px; padding:3px 10px; cursor:pointer; }
+  .dbpager button:disabled { opacity:.4; cursor:default; }
+  .dbtblwrap { overflow:auto; border:1px solid var(--border); border-radius:6px; max-height:100%; }
+  .dbtbl { border-collapse:collapse; font-size:12px; width:max-content; min-width:100%; }
+  .dbtbl th, .dbtbl td { border:1px solid var(--border); padding:4px 8px; text-align:left; vertical-align:top; max-width:360px; white-space:pre-wrap; word-break:break-word; }
+  .dbtbl th { background:#222; position:sticky; top:0; z-index:1; }
+  .dbtbl td.nul { color:#777; font-style:italic; }
 
   /* ---- ドロップゾーン ---- */
   #dropzone { display:none; position:fixed; inset:0; z-index:80; background:rgba(10,132,255,.12); border:4px dashed var(--accent); align-items:center; justify-content:center; font-size:20px; color:#fff; pointer-events:none; }
@@ -154,10 +171,12 @@
   <button onclick="openCurrentInBrowser()" title="実物URLを新規タブで開く(実行確認)">🌐 表示</button>
   <button onclick="newMenu(event)" title="新規作成 / アップロード">＋ 新規 ▾</button>
 <?php if (!empty($ai_gen_allowed)): ?>
-  <button onclick="toggleAI()">🤖 AI</button>
+  <button onclick="toggleAI()">🐶 Codie</button>
 <?php endif; ?>
-  <button id="aihintbtn" onclick="aiCheck()" title="問題点のヒント + SQLや出力の展開例をAIが表示（答えは言いません・学習用）">🔎 AIヒント</button>
+  <button id="aihintbtn" onclick="aiCheck()" title="問題点のヒント + SQLや出力の展開例をAIが表示（答えは言いません・学習用）">🔎 ヒント</button>
   <input type="file" id="up" multiple onchange="uploadFile(this)">
+  <input type="file" id="upfolder" webkitdirectory directory multiple onchange="uploadFile(this)" style="display:none">
+  <button onclick="document.getElementById('upfolder').click()" title="フォルダごとアップロード（サブフォルダも保持）">📁 フォルダ</button>
   <button onclick="userMenu(event)" title="アカウント">👤 <?= $u ?> ▾</button>
 </header>
 <main>
@@ -176,19 +195,23 @@
     <div class="pv-body"></div>
   </div>
   <div id="ai">
-    <div id="aihead">🤖 AI アシスタント <span class="u" id="aiusage"></span>
+    <div id="aihead">🐶 Codie <span class="u" id="aiusage"></span>
+      <span id="aibadge" style="margin-left:8px;font-size:11px"></span>
       <button onclick="toggleAI()" title="閉じる" style="margin-left:8px;background:#333;border:1px solid var(--border);color:var(--fg);border-radius:6px;padding:2px 9px;cursor:pointer;">✕</button></div>
+    <div id="codietarget" style="display:none;font-size:11.5px;padding:4px 8px;border-bottom:1px solid var(--border);color:#8ab;background:#181818"></div>
     <div id="aimsgs">
       <div class="m sys">開いているファイルについて指示できます。例:「この関数にエラーハンドリングを足して」。ファイルの読み書きが必要な時は承認を求めます。</div>
     </div>
     <div id="aiform">
-      <textarea id="aiin" placeholder="指示を入力(Ctrl+Enterで送信)… 例: このPHPをPDOのプリペアド文に直して"></textarea>
+      <textarea id="aiin" placeholder="指示を入力(Enterで送信・Shift+Enterで改行)… 例: このPHPをPDOのプリペアド文に直して"></textarea>
       <div class="row2">
         <select id="aimodel" title="モデル">
-          <option value="mini">mini(安い・既定)</option>
-          <option value="codex">codex(コード特化)</option>
+          <option value="codex" selected>codex(コード特化・既定)</option>
+          <option value="mini">mini(安い)</option>
           <option value="strong">strong(高性能)</option>
         </select>
+        <label id="autotoggle" title="おまかせ: 確認せず最後まで自律で作成・編集します(このターンはワンクリックで丸ごと元に戻せます)" style="display:none;font-size:12px;cursor:pointer;align-items:center;gap:3px;color:#cdd;white-space:nowrap">
+          <input type="checkbox" id="autochk" onchange="onAutoChange()"> 🚀 おまかせ</label>
         <button class="send" id="aisend" onclick="sendAI()">送信</button>
       </div>
     </div>
@@ -266,7 +289,7 @@ require(['vs/editor/editor.main'], function() {
     if(d !== DIRTY){ DIRTY = d; setCurLabel(); }
   });
   window.addEventListener('beforeunload', e=>{ if(DIRTY){ e.preventDefault(); e.returnValue=''; } });
-  restoreFromUrl().then(()=>{ if(isMobile() && !CURFILE) openSide(); });   // URLから状態復元。スマホは一覧を出す
+  restoreFromUrl().then(()=>{ if(isMobile() && !CURFILE) openSide(); restoreAiState(); });   // URLから状態復元。スマホは一覧を出す。AIパネル/会話も復元
 });
 
 function langOf(name){
@@ -284,6 +307,7 @@ async function loadDir(path){
   const r = await api('list', {path});
   const d = await r.json();
   CSRF = d.csrf; CWD = d.path; BASEUSER = d.base_user;
+  onCwdChanged();
   const cr=document.getElementById('crumbs');
   cr.textContent = '🏠 /'+(d.path||'');                 // ベース(🏠)からの相対パス
   cr.title = (d.base||'') + (d.path?('/'+d.path):'');   // 実際の絶対パスはツールチップに
@@ -328,6 +352,7 @@ function showEditorPane(){ document.getElementById('preview').style.display='non
 function showPreview(rel, name, type){
   PREVIEWING=true; DIRTY=false; CURFILE=rel; setCurLabel('🖼 '+rel);
   const url='?action=raw&path='+encodeURIComponent(rel), p=document.getElementById('preview');
+  const b0=p.querySelector('.pv-body'); b0.style.alignItems='center'; b0.style.padding='16px';   // メディア用に中央寄せへ戻す
   let inner='';
   if(type==='image') inner='<img alt="" src="'+url+'">';
   else if(type==='pdf') inner='<iframe src="'+url+'"></iframe>';
@@ -339,10 +364,60 @@ function showPreview(rel, name, type){
   document.getElementById('editor').style.display='none'; p.style.display='flex';
   S('プレビュー: '+rel); syncUrl();
 }
+// ---- SQLite ビューア(読み取り専用・テーブル閲覧) ----
+function isSqlite(name){ return ['sqlite','sqlite3','db','db3'].includes((name.split('.').pop()||'').toLowerCase()); }
+let SQLITE_REL=null;
+async function showSqlite(rel, name){
+  PREVIEWING=true; DIRTY=false; CURFILE=rel; SQLITE_REL=rel; setCurLabel('🗄 '+rel);
+  const p=document.getElementById('preview'), body=p.querySelector('.pv-body');
+  body.style.alignItems='stretch'; body.style.padding='0';   // 表は左上詰めで全面表示
+  p.querySelector('.pv-name').textContent=name;
+  p.querySelector('.pv-dl').href='?action=download&path='+encodeURIComponent(rel);
+  document.getElementById('editor').style.display='none'; p.style.display='flex';
+  body.innerHTML='<div style="padding:16px;color:#aaa">読み込み中…</div>';
+  try{
+    const j=await (await fetch('?action=sqlite&path='+encodeURIComponent(rel))).json();
+    if(j.error){ body.innerHTML='<div style="padding:16px;color:#e88">SQLiteを開けません: '+escapeHtml(j.error)+'</div>'; }
+    else renderDbTables(j.tables);
+  }catch(e){ body.innerHTML='<div style="padding:16px;color:#e88">読込エラー: '+escapeHtml(e.message)+'</div>'; }
+  S('SQLite: '+rel); syncUrl();
+}
+function renderDbTables(tables){
+  const body=document.querySelector('#preview .pv-body');
+  if(!tables||!tables.length){ body.innerHTML='<div style="padding:16px;color:#aaa">テーブルがありません(空のDB)。</div>'; return; }
+  const tabs=tables.map(t=>'<button class="dbtab" data-t="'+encodeURIComponent(t.name)+'" onclick="loadDbTable(decodeURIComponent(this.dataset.t),0)">'+escapeHtml(t.name)+(t.count==null?'':' <span class="dbc">'+t.count+'</span>')+(t.type==='view'?' <span class="dbc">(view)</span>':'')+'</button>').join('');
+  body.innerHTML='<div class="dbwrap"><div class="dbtabs">'+tabs+'</div><div id="dbdata" class="dbdata"></div></div>';
+  loadDbTable(tables[0].name, 0);   // 先頭テーブルを自動表示
+}
+async function loadDbTable(table, page){
+  const area=document.getElementById('dbdata'); if(!area) return;
+  area.innerHTML='<span style="color:#aaa">読み込み中…</span>';
+  document.querySelectorAll('.dbtab').forEach(b=>b.classList.toggle('on', decodeURIComponent(b.dataset.t)===table));
+  try{
+    const j=await (await fetch('?action=sqlite&path='+encodeURIComponent(SQLITE_REL)+'&table='+encodeURIComponent(table)+'&page='+page)).json();
+    if(j.error){ area.innerHTML='<span style="color:#e88">'+escapeHtml(j.error)+'</span>'; return; }
+    const head='<tr>'+j.columns.map(c=>'<th>'+escapeHtml(c)+'</th>').join('')+'</tr>';
+    const rows=j.rows.map(r=>'<tr>'+j.columns.map(c=>{
+      const v=r[c]; if(v===null||v===undefined) return '<td class="nul">NULL</td>';
+      const s=String(v); return '<td>'+escapeHtml(s.length>300?s.slice(0,300)+' …':s)+'</td>';
+    }).join('')+'</tr>').join('');
+    const nav=(d)=>'loadDbTable('+JSON.stringify(table)+','+d+')';
+    let pager='<div class="dbpager">';
+    if(j.pages>1){ pager+='<button '+(j.page<=0?'disabled':'')+' onclick="'+nav(j.page-1)+'">‹ 前</button>'
+      +'<span>'+(j.page+1)+' / '+j.pages+' ページ（全 '+j.total+' 行）</span>'
+      +'<button '+(j.page>=j.pages-1?'disabled':'')+' onclick="'+nav(j.page+1)+'">次 ›</button>'; }
+    else { pager+='<span>全 '+j.total+' 行</span>'; }
+    pager+='</div>';
+    area.innerHTML='<div class="dbtitle">'+escapeHtml(table)+'</div>'+pager
+      +'<div class="dbtblwrap"><table class="dbtbl"><thead>'+head+'</thead><tbody>'
+      +(rows||'<tr><td style="color:#888">（行はありません）</td></tr>')+'</tbody></table></div>';
+  }catch(e){ area.innerHTML='<span style="color:#e88">'+escapeHtml(e.message)+'</span>'; }
+}
 async function openFile(rel, name){
   if(!(await guardUnsaved())) return;   // 未保存があれば確認
   const mt=mediaType(name);
   if(mt){ showPreview(rel, name, mt); if(isMobile()) closeSide(); return; }
+  if(isSqlite(name)){ showSqlite(rel, name); if(isMobile()) closeSide(); return; }
   try{ const r = await api('read',{path:rel}); const txt = await r.text();
     showEditorPane(); PREVIEWING=false;
     CURFILE = rel; SAVED_CONTENT = txt;
@@ -360,18 +435,53 @@ async function saveFile(){
   if(r.ok){ SAVED_CONTENT=content; DIRTY=false; S('保存しました: '+CURFILE); setCurLabel(); loadDir(CWD); return true; }
   S('保存失敗: '+await r.text()); return false;
 }
-async function uploadFiles(files){
-  if(!files || !files.length) return;
-  let ok=0;
-  for(const f of files){
-    S('アップロード中 '+(ok+1)+'/'+files.length+': '+f.name);
-    const fd=new FormData(); fd.append('file',f); fd.append('path',CWD); fd.append('csrf',CSRF);
-    const r=await fetch('?action=upload',{method:'POST',body:fd});
-    if(r.ok) ok++; else S('失敗: '+f.name+' '+await r.text());
+// items = [{file, rel}]。1個ずつ送るが、1個の失敗/例外でループを止めない(=バッチが死なない)。
+async function uploadItems(items){
+  if(!items || !items.length) return;
+  let ok=0, fail=0;
+  for(let i=0;i<items.length;i++){
+    const it=items[i];
+    S('アップロード中 '+(i+1)+'/'+items.length+': '+it.rel);
+    try{
+      const fd=new FormData();
+      fd.append('file',it.file); fd.append('path',CWD); fd.append('relpath',it.rel); fd.append('csrf',CSRF);
+      const r=await fetch('?action=upload',{method:'POST',body:fd});
+      if(r.ok){ ok++; } else { fail++; console.warn('upload失敗',it.rel,r.status,await r.text().catch(()=>'')); }
+    }catch(e){ fail++; console.warn('upload例外',it.rel,e); }   // ディレクトリ/読取不能もここで握って続行
   }
-  S('アップロード完了 '+ok+'/'+files.length); loadDir(CWD);
+  S('アップロード完了 '+ok+'/'+items.length+(fail?(' ・失敗 '+fail+'（詳細はコンソール）'):'')); loadDir(CWD);
 }
+// FileList → items(フォルダ選択時は webkitRelativePath でサブフォルダを保持)
+function filesToItems(fileList){
+  return Array.from(fileList||[]).map(f=>({file:f, rel:(f.webkitRelativePath||f.name)}));
+}
+function uploadFiles(files){ return uploadItems(filesToItems(files)); }
 function uploadFile(input){ uploadFiles(input.files); input.value=''; }
+
+// ドラッグ&ドロップ: フォルダを再帰的に辿り、ファイルだけを相対パス付きで集める(ディレクトリは送らない)
+async function dtToItems(dt){
+  const its = dt.items ? Array.from(dt.items) : [];
+  const entries = its.map(it=> it.webkitGetAsEntry ? it.webkitGetAsEntry() : null).filter(Boolean);
+  if(!entries.length) return filesToItems(dt.files);   // フォルダ非対応ブラウザはファイルのみ
+  const out=[];
+  async function walk(entry, prefix){
+    if(entry.isFile){
+      await new Promise(res=> entry.file(f=>{ out.push({file:f, rel:prefix+entry.name}); res(); }, ()=>res()));
+    } else if(entry.isDirectory){
+      const rd=entry.createReader();
+      await new Promise(res=>{
+        const step=()=> rd.readEntries(async ents=>{
+          if(!ents.length){ res(); return; }               // 空 = 読み切り
+          for(const e of ents) await walk(e, prefix+entry.name+'/');
+          step();                                           // ディレクトリは複数バッチで返る
+        }, ()=>res());
+        step();
+      });
+    }
+  }
+  for(const en of entries) await walk(en,'');
+  return out;
+}
 async function newFile(){
   if(!(await guardUnsaved())) return;
   const name = prompt('新規ファイル名 (例: index.php)'); if(!name) return;
@@ -503,8 +613,8 @@ function hasFiles(e){ return e.dataTransfer && Array.from(e.dataTransfer.types||
 window.addEventListener('dragenter', e=>{ if(hasFiles(e)){ e.preventDefault(); dragDepth++; showDrop(true); } });
 window.addEventListener('dragover', e=>{ if(hasFiles(e)) e.preventDefault(); });
 window.addEventListener('dragleave', e=>{ dragDepth=Math.max(0,dragDepth-1); if(dragDepth===0) showDrop(false); });
-window.addEventListener('drop', e=>{ e.preventDefault(); dragDepth=0; showDrop(false);
-  if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+window.addEventListener('drop', async e=>{ e.preventDefault(); dragDepth=0; showDrop(false);
+  if(e.dataTransfer){ const items=await dtToItems(e.dataTransfer); if(items.length) uploadItems(items); } });
 
 async function chmodItem(rel, name, cur){
   const m = prompt('「'+name+'」のパーミッション (3桁8進数, 例: 755 / 644)', cur||'644');
@@ -528,7 +638,171 @@ let aiPending = new Set();   // 未解決の tool_call_id
 let aiBusy = false;
 let diffEditor = null, diffApplyFn = null;
 
-function toggleAI(){ document.getElementById('ai').classList.toggle('show'); if(editor) editor.layout(); }
+let AGENT_MODE=false, AGENT_ALLOWED=false, AGENT_FOLDER=null;
+let CODIE_AUTO=false; try{ CODIE_AUTO=localStorage.getItem('nkmr_codie_auto')==='1'; }catch(e){}   // おまかせ(自律実行)
+function onAutoChange(){ CODIE_AUTO=document.getElementById('autochk').checked; try{ localStorage.setItem('nkmr_codie_auto', CODIE_AUTO?'1':'0'); }catch(e){}
+  if(AGENT_MODE) updateCodieTarget();
+  addBubble('sys', CODIE_AUTO ? '🚀 おまかせモード: 確認せず最後まで自律で作業します(このターンは ↩ でまとめて戻せます)。' : '✋ 通常モード: 大きな変更の前に確認します。'); }
+function toggleAI(){ const el=document.getElementById('ai'); el.classList.toggle('show'); const open=el.classList.contains('show'); try{localStorage.setItem('nkmr_ai_open', open?'1':'0');}catch(e){} if(open) agentStatus(); if(editor) editor.layout(); }
+// リロード後: パネル開閉とフォルダモードを復元(会話もそのフォルダのものが戻る)
+function restoreAiState(){
+  let open=false, allowed=false;
+  try{ open=localStorage.getItem('nkmr_ai_open')==='1'; allowed=localStorage.getItem('nkmr_ai_allowed')==='1'; }catch(e){}
+  if(!open) return;                            // AI未使用なら何もしない
+  document.getElementById('ai').classList.add('show');
+  if(editor) editor.layout();
+  if(allowed){                                 // 前回許可済 → キャッシュで待たず即Codie復元
+    AGENT_ALLOWED=true; AGENT_MODE=true; if(AGENT_FOLDER===null) AGENT_FOLDER=CWD;
+    loadAgentChat();
+  }
+  agentStatus();                               // 背景で権限/バッジ再検証(失効なら解除)
+}
+
+// LabPay AIサブスク状態(サーバ判定)を取得し、フォルダ全体モードの可否/バッジを更新
+async function agentStatus(){
+  try{
+    const j=await (await fetch('?action=ai_status')).json();
+    AGENT_ALLOWED=!!j.allowed;
+    try{ localStorage.setItem('nkmr_ai_allowed', j.allowed?'1':'0'); }catch(e){}
+    const badge=document.getElementById('aibadge'), inEl=document.getElementById('aiin');
+    if(j.allowed){
+      badge.innerHTML = j.mode==='dev' ? '<span style="color:#7ee0c0">開発</span>'
+        : j.mode==='grant' ? '<span style="color:#7ee0c0">'+(j.grant_label||'ゼミ')+'</span> <span style="color:#889">残'+(j.days_left||0)+'日</span>'
+        : '<span style="color:#7ee0c0">Pro</span> <span style="color:#889">残'+(j.days_left||0)+'日</span>';
+      inEl.placeholder='このフォルダへの指示… 例: バグを直して / index.htmlを作って';
+      document.getElementById('autotoggle').style.display='inline-flex';   // おまかせトグルを表示
+      document.getElementById('autochk').checked=CODIE_AUTO;
+      // Codie は常にフォルダ対象(チェックボックス廃止)。許可されたら自動でこのフォルダを対象に。
+      const first=!AGENT_MODE; AGENT_MODE=true; if(AGENT_FOLDER===null) AGENT_FOLDER=CWD;
+      if(first && document.getElementById('ai').classList.contains('show')) loadAgentChat();
+      else updateCodieTarget();
+    }else{
+      AGENT_MODE=false;
+      badge.innerHTML='<span style="color:#889">AIエージェントは許可制です</span>';
+      inEl.placeholder='指示を入力(Enterで送信・Shift+Enterで改行)…';
+      document.getElementById('autotoggle').style.display='none';
+      updateCodieTarget();
+    }
+  }catch(e){}
+}
+// Codie の対象フォルダは固定。ブラウジングでは会話をリセットせず、対象バーに切替導線だけ出す。
+function onCwdChanged(){ if(AGENT_MODE) updateCodieTarget(); }
+function updateCodieTarget(){
+  const bar=document.getElementById('codietarget');
+  if(!AGENT_MODE){ bar.style.display='none'; return; }
+  bar.style.display='block';
+  const tgt=AGENT_FOLDER||'(ルート)';
+  let html='🐶 Codie の対象: <b>'+escapeHtml(tgt)+'</b>';
+  if(CODIE_AUTO){ html+=' <span style="color:#ffb454;margin-left:6px" title="確認せず最後まで自律で作業します">🚀 おまかせ</span>'; }
+  if((AGENT_FOLDER||'')!==(CWD||'')){ html+=' <a href="#" onclick="retargetCodie();return false" style="color:#6ea8fe;margin-left:6px">→ 今のフォルダ「'+escapeHtml(CWD||'(ルート)')+'」を対象にする</a>'; }
+  bar.innerHTML=html;
+}
+function retargetCodie(){ AGENT_FOLDER=CWD; loadAgentChat(); }
+function escapeHtml(s){ return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// フォルダ全体モードの送信: 作業ステップを ndjson ストリームで逐次受け取り、その場に表示。
+async function callAgent(text){
+  setBusy(true);
+  // 定型のあいさつは出さず、実際にやっていること(下の処理中インジケータ)だけを即表示する。
+  // 処理中インジケータ: 「今やっていること」+ドットをアニメし続け、常に最下部・ターン終了まで表示。
+  let statusBase=CODIE_AUTO?'🚀 おまかせで自律作業しています':'🐶 ファイルを確認しています', n=0;
+  const work=addBubble('sys', statusBase+'.');
+  const timer=setInterval(()=>{ n=(n%3)+1; work.textContent=statusBase+'.'.repeat(n); }, 400);
+  const bump=()=>{ aimsgs().appendChild(work); aiScroll(); };   // 新イベント描画のたびに最下部へ移す
+  let sawErr=false;
+  const handle=(line)=>{ if(!line.trim()) return; let ev; try{ ev=JSON.parse(line);}catch(e){ return; }
+    if(ev.t==='start') return;
+    if(ev.t==='status'){ statusBase=ev.text||statusBase; work.textContent=statusBase+'.'.repeat(n||1); bump(); return; }  // 状況更新
+    if(ev.t==='error') sawErr=true;
+    try{ if(handleAgentEvent(ev)) bump(); }
+    catch(err){ console.warn('agent render error', err, ev); addBubble('sys','⚠ 表示エラー: '+err.message); bump(); }
+  };
+  try{
+    const r=await fetch('?action=chat',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':CSRF},
+      body:JSON.stringify({folder:(AGENT_FOLDER||''), message:text, auto:CODIE_AUTO})});   // Codie の対象は固定フォルダ / auto=おまかせ
+    if(!r.ok){ const t=await r.text(); throw new Error(t==='csrf'?'セッションが切れました。Ctrl+Shift+R で再読み込みしてください':(t||('HTTP '+r.status))); }
+    if(!r.body || !r.body.getReader){ const txt=await r.text(); txt.split('\n').forEach(handle); }
+    else {
+      const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
+      while(true){ const {value,done}=await reader.read(); if(done) break;
+        buf+=dec.decode(value,{stream:true});
+        let nl; while((nl=buf.indexOf('\n'))>=0){ handle(buf.slice(0,nl)); buf=buf.slice(nl+1); } }
+      handle(buf);
+    }
+  }catch(e){ addBubble('sys','⚠ '+e.message); sawErr=true; }
+  clearInterval(timer); work.remove();   // ターン終了: アニメ停止して消す
+  loadDir(CWD);   // 新規作成を一覧に反映
+  setBusy(false);
+}
+// 表示したら true を返す(呼び出し側が「無反応」を検知して保険を出せる)
+function handleAgentEvent(ev){
+  if(ev.t==='text'){ if(ev.text){ addBubble('ai', ev.text); return true; } }
+  else if(ev.t==='tool'){ addStep(ev); return true; }
+  else if(ev.t==='tool_err'){ addStep({name:'err', path:ev.path, summary:ev.msg}); return true; }
+  else if(ev.t==='done'){ if(ev.usage) document.getElementById('aiusage').textContent=(ev.usage.today||0)+' tok';
+    if((ev.changes||[]).length){ renderChanges(ev.changes, ev.snapshot); }
+    if(ev.stop==='steps'||ev.stop==='tokens'){ renderContinue(ev.text); }
+    return true; }
+  else if(ev.t==='error'){ addBubble('sys','⚠ '+ev.error); return true; }
+  return false;
+}
+function addStep(ev){
+  const label = ev.name==='read_file' ? ('📖 読んでいます: '+ev.path)
+    : ev.name==='list_dir' ? ('📂 一覧を確認: '+(ev.path||'.'))
+    : ev.name==='write_file' ? ('✏ 書き込み中: '+ev.path+(ev.summary?(' — '+ev.summary):''))
+    : ev.name==='update_memory' ? '🧠 メモを更新しています'
+    : ev.name==='err' ? ('⚠ '+(ev.summary||ev.path))
+    : ('🔧 '+ev.name);
+  const d=document.createElement('div'); d.className='m ai step'; d.textContent=label;
+  aimsgs().appendChild(d); aiScroll();
+}
+// このターンで作成/編集したファイル一覧 + ワンクリック巻き戻し
+function renderChanges(changes, snapshot){
+  if(!changes || !changes.length) return;
+  const card=document.createElement('div'); card.className='card';
+  const wrap=document.createElement('div'); wrap.className='m ai'; wrap.style.maxWidth='95%'; wrap.appendChild(card); aimsgs().appendChild(wrap);
+  const t=document.createElement('div'); t.className='t'; t.textContent='📝 作成/編集したファイル ('+changes.length+')'; card.appendChild(t);
+  changes.forEach(c=>{ const isDir=c.path.endsWith('/'); const d=document.createElement('div'); d.className='path'; d.style.cursor='pointer'; d.title=isDir?'フォルダを開く':'ファイルを開く';
+    d.textContent=(isDir?'📁 ':'• ')+c.path+(c.summary?(' — '+c.summary):'');
+    d.onclick=isDir ? ()=>loadDir(c.path.replace(/\/$/,'')) : ()=>openFile(c.path, c.path.split('/').pop()); card.appendChild(d); });
+  if(snapshot){
+    const btns=document.createElement('div'); btns.className='btns';
+    const bUndo=document.createElement('button'); bUndo.textContent='↩ このターンを元に戻す';
+    bUndo.onclick=async()=>{ if(!confirm('このターンの変更をすべて取り消し、直前の状態に戻します。よろしいですか?')) return;
+      if(await postAct('chat_restore',{folder:(AGENT_FOLDER||''), snapshot:snapshot})){ addBubble('sys','↩ 元に戻しました'); loadDir(CWD); bUndo.disabled=true; }
+      else addBubble('sys','⚠ 復元に失敗しました'); };
+    btns.appendChild(bUndo); card.appendChild(btns);
+  }
+  aiScroll();
+}
+// おまかせでステップ/トークン上限に達した時: 中断メッセージ + ワンクリックで続行
+function renderContinue(text){
+  const wrap=document.createElement('div'); wrap.className='m ai'; wrap.style.maxWidth='95%';
+  wrap.textContent=text||'(作業を一旦区切りました)';
+  const btns=document.createElement('div'); btns.className='btns'; btns.style.marginTop='6px';
+  const b=document.createElement('button'); b.textContent='▶ 続けて';
+  b.onclick=()=>{ if(aiBusy) return; b.disabled=true; addBubble('user','続けて'); callAgent('続けて'); };
+  btns.appendChild(b); wrap.appendChild(btns); aimsgs().appendChild(wrap); aiScroll();
+}
+// 対象フォルダ(AGENT_FOLDER)の保存済み会話を復元して描画。内部メッセージ(_internal)は表示しない。
+async function loadAgentChat(){
+  const target=AGENT_FOLDER||'';
+  let msgs=[];
+  try{ msgs=(await (await fetch('?action=chat_load&folder='+encodeURIComponent(target))).json()).messages||[]; }catch(e){}
+  const box=aimsgs(); box.innerHTML='';
+  updateCodieTarget();
+  addBubble('sys','📁 Codie の対象:「'+(target||'(ルート)')+'」。ここのファイルを読み書きします。'+(msgs.length?' 前回の会話を復元しました。':' 指示をどうぞ。'));
+  msgs.forEach(m=>{
+    if(m._internal) return;   // 内部の催促メッセージ等は隠す
+    if(m.role==='user' && m.content) addBubble('user', m.content);
+    else if(m.role==='assistant'){
+      if(m.content) addBubble('ai', m.content);
+      const files=(m.tool_calls||[]).filter(tc=>tc.function&&tc.function.name==='write_file').map(tc=>{ try{return JSON.parse(tc.function.arguments||'{}').path;}catch(e){return null;} }).filter(Boolean);
+      if(files.length){ const d=addBubble('ai',''); d.style.color='#889'; d.style.fontSize='12px'; d.textContent='📝 '+files.join(' , '); }
+    }
+  });
+  aiScroll();
+}
 
 // 学習用: AIが問題点をヒントで指摘 → 左端の💡(ホバーで吹き出し)+ 細い印。波線は使わない。
 let aiDecos = null;
@@ -613,6 +887,7 @@ async function sendAI(){
   const inEl=document.getElementById('aiin'); const text=inEl.value.trim();
   if(!text) return;
   inEl.value='';
+  if(AGENT_MODE){ addBubble('user', text); await callAgent(text); return; }   // Codie(フォルダ対象)
   aiHistory.push({role:'user', content:text});
   addBubble('user', text);
   await callAI();
@@ -724,9 +999,9 @@ function openDiff(title, original, modified, applyFn){
 }
 function closeDiff(){ document.getElementById('diffwrap').classList.remove('show'); }
 
-// Ctrl+Enter で送信
+// Enter で送信 / Shift+Enter で改行(IME変換中のEnterは無視)
 document.getElementById('aiin').addEventListener('keydown', e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){ e.preventDefault(); sendAI(); }
+  if(e.key==='Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); sendAI(); }
 });
 </script>
 </body>

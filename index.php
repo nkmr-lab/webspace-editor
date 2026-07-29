@@ -420,8 +420,13 @@ if ($action === 'logout') { $_SESSION = []; session_destroy(); header('Location:
 $auth = require_auth($CONFIG);
 $base = user_base($CONFIG, $auth['user']);
 
-// AI生成機能(🤖 提案/編集)の可否。hint_only に載っている人は「🔎 AIヒント」のみ許可(初学者向け)。
-$ai_gen_allowed = !in_array($auth['user'], $CONFIG['ai_hint_only_users'] ?? [], true);
+// フォルダ単位の自律AIエージェント "Codie" のエンジン。期間限定付与(任意)も config から読む。
+require_once __DIR__ . '/agent.php';
+$CONFIG['ai_grant'] = $CONFIG['ai_grant'] ?? [];
+
+// AI生成機能(🤖 提案/編集)の可否。hint_only に載っている人は「🔎 AIヒント」のみ許可(初学者向け)。付与中はフル可。
+$ai_gen_allowed = !in_array($auth['user'], $CONFIG['ai_hint_only_users'] ?? [], true)
+               || agent_grant_active($CONFIG, $auth['user']);
 
 // 多層防御: 認証済み以降のデータ操作は「本人の base + アップロード用tmp」だけに
 // open_basedir を実時間で絞る。パス閉じ込め(safe_*)にバグがあっても他人のhomeへ届かない。
@@ -709,6 +714,120 @@ switch ($action) {
             $clean[] = ['line' => $ln, 'hint' => (string)($it['hint'] ?? ''), 'severity' => $sev];
         }
         json_out(['issues' => $clean, 'usage' => ['today' => ai_used_today($db, $auth['user']), 'cap' => $cap]]);
+
+    case 'sqlite':
+        // SQLite ビューア(読み取り専用): テーブル一覧、選択テーブルの中身を表として返す。
+        $f = safe_existing($base, $_GET['path'] ?? '');
+        if (!is_file($f)) { http_response_code(404); json_out(['error' => 'not found']); }
+        try {
+            $db = new PDO('sqlite:' . $f);
+            $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $db->exec('PRAGMA query_only = 1');            // 書き込み禁止(閲覧のみ)
+            $qi = fn($n) => '"' . str_replace('"', '""', (string)$n) . '"';   // 識別子を安全にクォート
+            $tbls = $db->query("SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name")->fetchAll(PDO::FETCH_ASSOC);
+            $resp = ['tables' => []]; $names = [];
+            foreach ($tbls as $t) {
+                $names[] = $t['name']; $cnt = null;
+                try { $cnt = (int)$db->query('SELECT COUNT(*) FROM ' . $qi($t['name']))->fetchColumn(); } catch (Throwable $e) {}
+                $resp['tables'][] = ['name' => $t['name'], 'type' => $t['type'], 'count' => $cnt];
+            }
+            $table = (string)($_GET['table'] ?? '');
+            if ($table !== '') {
+                if (!in_array($table, $names, true)) { json_out(['error' => 'no such table']); }
+                $per = 50; $page = max(0, (int)($_GET['page'] ?? 0));
+                $total = (int)$db->query('SELECT COUNT(*) FROM ' . $qi($table))->fetchColumn();
+                $rows = $db->query('SELECT * FROM ' . $qi($table) . ' LIMIT ' . $per . ' OFFSET ' . ($page * $per))->fetchAll(PDO::FETCH_ASSOC);
+                $cols = $rows ? array_keys($rows[0]) : array_column($db->query('PRAGMA table_info(' . $qi($table) . ')')->fetchAll(PDO::FETCH_ASSOC), 'name');
+                foreach ($rows as &$r) {   // 非UTF-8(BLOB等)は JSON 化できないので安全な表示へ
+                    foreach ($r as $k => $v) {
+                        if (is_string($v) && $v !== '' && !mb_check_encoding($v, 'UTF-8')) $r[$k] = '(binary ' . strlen($v) . ' bytes)';
+                    }
+                } unset($r);
+                $resp += ['table' => $table, 'columns' => $cols, 'rows' => $rows, 'total' => $total,
+                          'page' => $page, 'per' => $per, 'pages' => (int)ceil($total / max(1, $per))];
+            }
+            json_out($resp);
+        } catch (Throwable $e) {
+            http_response_code(500); json_out(['error' => 'SQLiteを開けませんでした: ' . $e->getMessage()]);
+        }
+
+    // ===== フォルダ単位の自律AIエージェント "Codie"(agent.php) =====
+    case 'ai_status':
+        // UI用: 利用可否 + モード(dev=許可リスト / grant=期間限定付与 / free=不可)。
+        $override = in_array($auth['user'], $CONFIG['ai_agent_users'] ?? [], true);
+        $grant    = agent_grant_active($CONFIG, $auth['user']);
+        json_out(['allowed'    => ($override || $grant),
+                  'mode'       => ($override ? 'dev' : ($grant ? 'grant' : 'free')),
+                  'days_left'  => ($grant ? agent_grant_days($CONFIG, $auth['user']) : 0),
+                  'grant_label'=> (string)($CONFIG['ai_grant']['label'] ?? '付与')]);
+
+    case 'chat':
+        // フォルダ単位の自律AI開発エージェント。作業ステップを ndjson でストリーミング(逐次表示)。
+        check_csrf();
+        @ini_set('zlib.output_compression', '0');
+        header('Content-Type: application/x-ndjson; charset=utf-8');
+        header('Cache-Control: no-store');
+        header('X-Accel-Buffering: no');
+        while (ob_get_level() > 0) { @ob_end_flush(); }
+        // Apache/FCGI は小さい出力を数KB溜めるまで送らない → 各イベントに空白パディング行を付けて即flush。
+        $emit = function (array $ev) {
+            static $pad = null; if ($pad === null) $pad = str_repeat(' ', 8192);
+            echo json_encode($ev, JSON_UNESCAPED_UNICODE) . "\n" . $pad . "\n";
+            flush();
+        };
+        $emit(['t'=>'start']);
+        if (empty($CONFIG['openai_api_key'])) { $emit(['t'=>'error','error'=>'AI未設定です(サーバに openai_api_key が未登録)']); exit; }
+        if (!agent_allowed($CONFIG, $auth['user'], '')) {   // 許可制ゲート
+            $emit(['t'=>'error','error'=>'AIエージェント(フォルダ開発)は許可された利用者のみ使えます。','need_sub'=>true]); exit;
+        }
+        $body = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($body)) { $emit(['t'=>'error','error'=>'bad json']); exit; }
+        $userMsg = trim((string)($body['message'] ?? ''));
+        if ($userMsg === '') { $emit(['t'=>'error','error'=>'メッセージが空です']); exit; }
+        $workRelN = agent_workrel($base, (string)($body['folder'] ?? ''));
+        if ($workRelN === false) { $emit(['t'=>'error','error'=>'作業フォルダが見つかりません']); exit; }
+
+        $models = ai_models($CONFIG);
+        $model  = $models['codex'] ?? $models['strong'] ?? ($models['mini'] ?? 'gpt-4o');
+        $cap = (int)($CONFIG['ai_agent_daily_cap'] ?? 5000000);
+        try { $db = ai_db(); } catch (Throwable $e) { $emit(['t'=>'error','error'=>'usage db error']); exit; }
+        $used = ai_used_today($db, $auth['user']);
+        if ($used >= $cap) { $emit(['t'=>'error','error'=>"本日のAI利用上限に達しました($used トークン)。"]); exit; }
+
+        $CONFIG['_mem'] = ['dir'=>AI_USAGE_DIR, 'user'=>$auth['user'], 'folder'=>$workRelN];   // Codie メモリの保存先
+        $autonomous = !empty($body['auto']);   // おまかせ(自律実行)モード
+        $history = agent_chat_load(AI_USAGE_DIR, $auth['user'], $workRelN);
+        $res = agent_chat_turn($CONFIG, $base, $workRelN, $history, $userMsg, $model, $emit, 20, $cap, $autonomous);
+        if (empty($res['ok'])) { $emit(['t'=>'error','error'=>($res['error'] ?? 'AIエラー')]); exit; }
+        agent_chat_save(AI_USAGE_DIR, $auth['user'], $workRelN, $res['messages'] ?? []);
+        if ((int)($res['tokens'] ?? 0) > 0) { ai_add_usage($db, $auth['user'], (int)$res['tokens']); }
+        $emit(['t'=>'done',
+            'changes'  => $res['changes'] ?? [],
+            'snapshot' => $res['snapshot'] ?? null,
+            'stop'     => $res['stop'] ?? 'done',       // done / steps / tokens
+            'text'     => (string)($res['text'] ?? ''),
+            'usage'    => ['this_call'=>(int)($res['tokens'] ?? 0), 'today'=>$used + (int)($res['tokens'] ?? 0)],
+        ]);
+        exit;
+
+    case 'chat_load':   // フォルダの保存済み会話を返す(復元用・自分の分のみ)
+        $workRelN = agent_workrel($base, (string)($_GET['folder'] ?? ''));
+        if ($workRelN === false) { json_out(['messages'=>[]]); }
+        json_out(['messages'=>agent_chat_load(AI_USAGE_DIR, $auth['user'], $workRelN)]);
+
+    case 'chat_reset':   // フォルダの会話を消す
+        check_csrf();
+        $workRelN = agent_workrel($base, (string)($_POST['folder'] ?? ''));
+        if ($workRelN !== false) { agent_chat_clear(AI_USAGE_DIR, $auth['user'], $workRelN); }
+        json_out(['ok'=>true]);
+
+    case 'chat_restore':   // 直近ターンのスナップショットへ巻き戻す(取り消し)
+        check_csrf();
+        if (!agent_allowed($CONFIG, $auth['user'], '')) { json_out(['error'=>'権限がありません']); }
+        $workRelN = agent_workrel($base, (string)($_POST['folder'] ?? ''));
+        if ($workRelN === false) { json_out(['error'=>'作業フォルダが見つかりません']); }
+        $ok = agent_restore($base, $workRelN, (string)($_POST['snapshot'] ?? ''));
+        json_out(['ok'=>$ok]);
 
     case 'app':
     default:
